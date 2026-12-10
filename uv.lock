@@ -137,6 +137,7 @@ dependencies = [
 dev = [
     { name = "pytest" },
     { name = "xfc-core" },
+    { name = "xfc-format-raster" },
 ]
 
 [package.metadata]
@@ -146,9 +147,15 @@ requires-dist = [{ name = "pillow", specifier = ">=11" }]
 dev = [
     { name = "pytest", specifier = ">=8" },
     { name = "xfc-core", git = "https://github.com/XFileConverter/xfc-core?branch=main" },
+    { name = "xfc-format-raster", git = "https://github.com/XFileConverter/xfc-format-raster?branch=main" },
 ]
 
 [[package]]
 name = "xfc-core"
 version = "0.1.0"
-source = { git = "https://github.com/XFileConverter/xfc-core?branch=main#8a5acadde0df3a78d8460e2b2fa1398dcfd5a2a1" }
+source = { git = "https://github.com/XFileConverter/xfc-core?branch=main#d5a9884748123da761e0bd6392c819797ff3a571" }
+
+[[package]]
+name = "xfc-format-raster"
+version = "0.1.0"
+source = { git = "https://github.com/XFileConverter/xfc-format-raster?branch=main#f0afd9746a7045fa6ec3e78b80922f913b94a04c" }

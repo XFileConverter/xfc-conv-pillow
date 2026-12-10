@@ -17,10 +17,12 @@ Repository = "https://github.com/XFileConverter/xfc-conv-pillow"
 dev = [
     "pytest>=8",
     "xfc-core",  # provided by the manager at runtime; installed here only for development
+    "xfc-format-raster",  # likewise (fmt.raster in [tool.xfc.requires])
 ]
 
 [tool.uv.sources]
 xfc-core = { git = "https://github.com/XFileConverter/xfc-core", branch = "main" }
+xfc-format-raster = { git = "https://github.com/XFileConverter/xfc-format-raster", branch = "main" }
 
 [build-system]
 requires = ["uv_build>=0.13,<1"]
