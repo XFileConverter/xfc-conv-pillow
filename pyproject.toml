@@ -1,0 +1,76 @@
+[project]
+name = "xfc-conv-pillow"
+version = "0.1.0"
+description = "Raster image conversions with Pillow: PNG, JPEG, WebP, GIF, BMP, TIFF"
+readme = "README.md"
+license = "MIT"
+requires-python = ">=3.13"
+authors = [{ name = "XFileConverter contributors" }]
+# Python packages this module needs at runtime. The manager installs them into this
+# module's own environment. Never list other XFC modules here; use [tool.xfc.requires].
+dependencies = []
+
+[project.urls]
+Repository = "https://github.com/XFileConverter/xfc-conv-pillow"
+
+[dependency-groups]
+dev = [
+    "pytest>=8",
+    "xfc-core",  # provided by the manager at runtime; installed here only for development
+]
+
+[tool.uv.sources]
+xfc-core = { git = "https://github.com/XFileConverter/xfc-core", branch = "main" }
+
+[build-system]
+requires = ["uv_build>=0.13,<1"]
+build-backend = "uv_build"
+
+# ---------------------------------------------------------------------------
+# XFileConverter manifest (schema 1). Reference: xfc-docs/conventions.md
+# ---------------------------------------------------------------------------
+[tool.xfc]
+schema = 1
+id = "conv.pillow"
+kind = "converter"
+platforms = ["linux", "macos", "windows"]
+
+[tool.xfc.requires]
+"xfc.core" = ">=0.1,<1"
+
+[tool.xfc.converter]
+entry = "xfc_conv_pillow.plugin:PillowConverter"
+
+# Formats this module reads or writes. Declare only what you use; declarations from all
+# installed modules are merged, so it's fine if another module declares the same format.
+# [[tool.xfc.formats]]
+# id = "image/png"                 # MIME type
+# extensions = ["png"]
+# magic = [{ offset = 0, hex = "89504e470d0a1a0a" }]   # alternatives; "??" = any byte
+# label = "PNG image"
+# category = "image"
+
+# What this converter can do. Internal formats (xfc/<name>) need a [tool.xfc.requires]
+# entry on the format module that defines them, e.g. "fmt.raster" = ">=1,<2".
+# [[tool.xfc.conversions]]
+# from = ["image/png"]
+# to = ["xfc/raster"]
+# cost = 1
+# [tool.xfc.conversions.options]   # per-job options, same field spec as config fields
+# quality = { type = "int", default = 90, min = 1, max = 100, label = "Quality" }
+
+# Persistent per-module settings, stored in <root>/config/conv.pillow.toml.
+# [tool.xfc.config]
+# schema-version = 1
+# [tool.xfc.config.fields]
+# example = { type = "int", default = 1, label = "Example setting" }
+
+[tool.ruff]
+line-length = 100
+target-version = "py313"
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
