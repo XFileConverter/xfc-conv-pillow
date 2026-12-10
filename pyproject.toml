@@ -8,7 +8,7 @@ requires-python = ">=3.13"
 authors = [{ name = "XFileConverter contributors" }]
 # Python packages this module needs at runtime. The manager installs them into this
 # module's own environment. Never list other XFC modules here; use [tool.xfc.requires].
-dependencies = []
+dependencies = ["Pillow>=11"]
 
 [project.urls]
 Repository = "https://github.com/XFileConverter/xfc-conv-pillow"
@@ -37,27 +37,80 @@ platforms = ["linux", "macos", "windows"]
 
 [tool.xfc.requires]
 "xfc.core" = ">=0.1,<1"
+"fmt.raster" = ">=0.1,<1"
 
 [tool.xfc.converter]
 entry = "xfc_conv_pillow.plugin:PillowConverter"
 
-# Formats this module reads or writes. Declare only what you use; declarations from all
-# installed modules are merged, so it's fine if another module declares the same format.
-# [[tool.xfc.formats]]
-# id = "image/png"                 # MIME type
-# extensions = ["png"]
-# magic = [{ offset = 0, hex = "89504e470d0a1a0a" }]   # alternatives; "??" = any byte
-# label = "PNG image"
-# category = "image"
+# Formats this module reads and writes. Declarations from all installed modules are merged.
+[[tool.xfc.formats]]
+id = "image/png"
+label = "PNG image"
+category = "image"
+extensions = ["png"]
+magic = [{ offset = 0, hex = "89504e470d0a1a0a" }]
+features = ["alpha", "animation", "icc", "exif", "high-bit-depth"]
 
-# What this converter can do. Internal formats (xfc/<name>) need a [tool.xfc.requires]
-# entry on the format module that defines them, e.g. "fmt.raster" = ">=1,<2".
-# [[tool.xfc.conversions]]
-# from = ["image/png"]
-# to = ["xfc/raster"]
-# cost = 1
-# [tool.xfc.conversions.options]   # per-job options, same field spec as config fields
-# quality = { type = "int", default = 90, min = 1, max = 100, label = "Quality" }
+[[tool.xfc.formats]]
+id = "image/jpeg"
+label = "JPEG image"
+category = "image"
+extensions = ["jpg", "jpeg", "jpe", "jfif"]
+aliases = ["image/jpg", "image/pjpeg"]
+magic = [{ offset = 0, hex = "ffd8ff" }]
+features = ["icc", "exif"]
+
+[[tool.xfc.formats]]
+id = "image/webp"
+label = "WebP image"
+category = "image"
+extensions = ["webp"]
+magic = [{ offset = 0, hex = "52494646 ???????? 57454250" }]
+features = ["alpha", "animation", "icc", "exif", "xmp"]
+
+[[tool.xfc.formats]]
+id = "image/gif"
+label = "GIF image"
+category = "image"
+extensions = ["gif"]
+magic = [{ offset = 0, hex = "474946383761" }, { offset = 0, hex = "474946383961" }]
+features = ["alpha", "animation"]
+
+[[tool.xfc.formats]]
+id = "image/bmp"
+label = "BMP image"
+category = "image"
+extensions = ["bmp", "dib"]
+aliases = ["image/x-ms-bmp", "image/x-bmp"]
+magic = [{ offset = 0, hex = "424d" }]
+features = ["alpha"]
+
+[[tool.xfc.formats]]
+id = "image/tiff"
+label = "TIFF image"
+category = "image"
+extensions = ["tif", "tiff"]
+magic = [{ offset = 0, hex = "49492a00" }, { offset = 0, hex = "4d4d002a" }]
+features = ["alpha", "animation", "icc", "exif", "xmp", "high-bit-depth"]
+
+# Decoding: any of these files → xfc/raster.
+[[tool.xfc.conversions]]
+from = ["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp", "image/tiff"]
+to = ["xfc/raster"]
+cost = 1
+preserves = ["alpha", "animation", "icc", "exif", "xmp", "high-bit-depth"]
+
+# Encoding: xfc/raster → any of these files. Pillow-to-Pillow conversions (png → webp) run both
+# steps in one worker, passing the raster in memory.
+[[tool.xfc.conversions]]
+from = ["xfc/raster"]
+to = ["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp", "image/tiff"]
+cost = 1
+preserves = ["alpha", "animation", "icc", "exif", "xmp"]
+[tool.xfc.conversions.options]
+quality = { type = "int", default = 90, min = 1, max = 100, label = "Quality", help = "JPEG and lossy WebP" }
+lossless = { type = "bool", default = false, label = "Lossless", help = "WebP only" }
+optimize = { type = "bool", default = false, label = "Optimize", help = "Smaller PNG, JPEG and GIF files; slower" }
 
 # Persistent per-module settings, stored in <root>/config/conv.pillow.toml.
 # [tool.xfc.config]
