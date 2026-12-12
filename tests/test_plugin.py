@@ -118,3 +118,29 @@ def test_cmyk_to_png(tmp_path: Path) -> None:
 def test_probe() -> None:
     ctx = SimpleNamespace(manifest=SimpleNamespace(conversions=[]))
     assert plugin.PillowConverter(ctx).probe().ok  # type: ignore[arg-type]
+
+
+def test_size_limit(tmp_path: Path) -> None:
+    big = tmp_path / "big.png"
+    Image.new("L", (2000, 1000)).save(big)  # 2 megapixels
+    with pytest.raises(plugin.ImageTooLarge, match="max_megapixels 3"):
+        plugin.decode(big, Progress(), max_pixels=1_000_000)
+    assert plugin.decode(big, Progress(), max_pixels=None).width == 2000
+    assert plugin.decode(big, Progress(), max_pixels=2_000_000).height == 1000
+
+
+def test_larger_than_pillow_default(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    # Pillow refuses images over 2 × MAX_IMAGE_PIXELS; the module's limit replaces that check
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 100)
+    small = tmp_path / "small.png"
+    Image.new("RGB", (100, 100)).save(small)
+    assert plugin.decode(small, Progress()).width == 100
+
+
+def test_limit_from_config() -> None:
+    def conv(config: dict) -> plugin.PillowConverter:
+        return plugin.PillowConverter(SimpleNamespace(config=config))  # type: ignore[arg-type]
+
+    assert conv({}).max_pixels() == plugin.DEFAULT_MAX_MEGAPIXELS * 1_000_000
+    assert conv({"max_megapixels": 5}).max_pixels() == 5_000_000
+    assert conv({"max_megapixels": 0}).max_pixels() is None

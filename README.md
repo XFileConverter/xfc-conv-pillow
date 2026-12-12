@@ -11,6 +11,16 @@ Raster image conversions with Pillow: PNG, JPEG, WebP, GIF, BMP, TIFF
 Part of [XFileConverter](https://github.com/XFileConverter). See
 [xfc-docs](https://github.com/XFileConverter/xfc-docs) for the architecture and conventions.
 
+## Settings
+
+| Setting | Default | |
+|---|---|---|
+| `max_megapixels` | `1000` | Larger images are refused (decompression-bomb guard); `0` = no limit. Replaces Pillow's own limit of about 179 megapixels. |
+
+```sh
+xfc-cli config set conv.pillow max_megapixels 2000
+```
+
 ## Development
 
 ```sh

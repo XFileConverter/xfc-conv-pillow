@@ -21,11 +21,20 @@ PIL_FORMATS = {
     "image/bmp": "BMP",
     "image/tiff": "TIFF",
 }
+# Largest image decoded by default, in megapixels (config ``max_megapixels``; 0 = no limit).
+# Pillow's own guard (Image.MAX_IMAGE_PIXELS, ~89 MP warning, ~179 MP error) is replaced by this
+# check, which names the setting to change. 1000 MP of RGBA is ~4 GB of memory.
+DEFAULT_MAX_MEGAPIXELS = 1000
+
 ANIMATED = {"image/png", "image/webp", "image/gif", "image/tiff"}  # can hold several frames
 ALPHA_OK = {"image/png", "image/webp", "image/gif", "image/bmp", "image/tiff"}
 
 
 class PillowConverter(Converter):
+    def max_pixels(self) -> int | None:
+        mp = self.ctx.config.get("max_megapixels", DEFAULT_MAX_MEGAPIXELS)
+        return int(mp * 1_000_000) if mp else None
+
     def probe(self) -> Availability:
         # WebP support is optional in Pillow builds
         if features.check("webp"):
@@ -41,7 +50,7 @@ class PillowConverter(Converter):
 
     def convert(self, job: Job, progress: Progress) -> Result:
         if job.target == "xfc/raster":
-            return Result(object=decode(job.input_path, progress))
+            return Result(object=decode(job.input_path, progress, self.max_pixels()))
         if job.source == "xfc/raster":
             warnings = encode(job.input, job.target, job.output, job.options, progress)
             return Result(warnings=warnings)
@@ -72,8 +81,31 @@ def _to_raster_mode(img: Image.Image) -> tuple[Image.Image, str, int]:
     return img.convert("RGB"), "RGB", 8  # YCbCr, LAB, HSV, …
 
 
-def decode(path: Path, progress: Progress) -> Raster:
-    with Image.open(path) as img:
+class ImageTooLarge(ValueError):
+    pass
+
+
+def _open(path: Path, max_pixels: int | None) -> Image.Image:
+    """Image.open with our size limit instead of Pillow's decompression-bomb guard."""
+    Image.MAX_IMAGE_PIXELS = None  # this worker only runs Pillow for us: our check replaces it
+    img = Image.open(path)
+    w, h = img.size
+    if max_pixels is not None and w * h > max_pixels:
+        img.close()
+        mp = w * h / 1_000_000
+        need = int(mp) + 1
+        raise ImageTooLarge(
+            f"the image is {w}×{h} ({mp:,.0f} megapixels), more than the limit of "
+            f"{max_pixels / 1_000_000:,.0f}; to allow it: "
+            f"xfc-cli config set conv.pillow max_megapixels {need} (0 = no limit)"
+        )
+    return img
+
+
+def decode(
+    path: Path, progress: Progress, max_pixels: int | None = DEFAULT_MAX_MEGAPIXELS * 1_000_000
+) -> Raster:
+    with _open(path, max_pixels) as img:
         info = dict(img.info)
         n = getattr(img, "n_frames", 1)
         frames: list[Frame] = []
