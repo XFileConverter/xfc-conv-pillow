@@ -50,7 +50,9 @@ class PillowConverter(Converter):
 
     def convert(self, job: Job, progress: Progress) -> Result:
         if job.target == "xfc/raster":
-            return Result(object=decode(job.input_path, progress, self.max_pixels()))
+            warnings: list[str] = []
+            raster = decode(job.input_path, progress, self.max_pixels(), warnings)
+            return Result(object=raster, warnings=warnings)
         if job.source == "xfc/raster":
             warnings = encode(job.input, job.target, job.output, job.options, progress)
             return Result(warnings=warnings)
@@ -67,8 +69,10 @@ def _to_raster_mode(img: Image.Image) -> tuple[Image.Image, str, int]:
         return img, m, 8
     if m in ("I;16", "I;16L"):
         return img, "L", 16
-    if m in ("I;16B", "I", "F"):
-        return img.convert("I;16"), "L", 16
+    if m == "F":
+        return _float_to16(img), "L", 16
+    if m in ("I;16B", "I"):
+        return img.convert("I;16"), "L", 16  # "I" values outside 0..65535 are clipped
     if m == "1":
         return img.convert("L"), "L", 8
     if m in ("P", "PA"):
@@ -79,6 +83,28 @@ def _to_raster_mode(img: Image.Image) -> tuple[Image.Image, str, int]:
     if m == "RGBa":
         return img.convert("RGBA"), "RGBA", 8
     return img.convert("RGB"), "RGB", 8  # YCbCr, LAB, HSV, …
+
+
+def _float_to16(img: Image.Image) -> Image.Image:
+    """Floating-point grayscale → 16-bit. Data in 0..1 (the usual range of float TIFFs) is
+    scaled to 0..65535; anything else is taken as already in 16-bit units. Clipped either way."""
+    _, hi = img.getextrema()
+    if hi <= 1.0:
+        img = img.point(lambda v: v * 65535)
+    # F → I;16 directly saturates at 255; F → I → I;16 clips to 0..65535
+    return img.point(lambda v: v + 0.5).convert("I").convert("I;16")
+
+
+def _match(img: Image.Image, depth: int, to_mode: str, to_depth: int) -> Image.Image:
+    """A frame already passed through _to_raster_mode, converted to another mode/depth (frames
+    of one raster all share the first frame's)."""
+    if to_depth == 16:  # 16-bit raster frames are always L
+        if depth == 16:
+            return img
+        return img.convert("L").point(lambda v: v * 257, "I").convert("I;16")
+    if depth == 16:
+        img = _to8(img)
+    return img.convert(to_mode)
 
 
 class ImageTooLarge(ValueError):
@@ -103,8 +129,14 @@ def _open(path: Path, max_pixels: int | None) -> Image.Image:
 
 
 def decode(
-    path: Path, progress: Progress, max_pixels: int | None = DEFAULT_MAX_MEGAPIXELS * 1_000_000
+    path: Path,
+    progress: Progress,
+    max_pixels: int | None = DEFAULT_MAX_MEGAPIXELS * 1_000_000,
+    warnings: list[str] | None = None,
 ) -> Raster:
+    """Decode a file; problems the user should know about are appended to ``warnings``."""
+    if warnings is None:
+        warnings = []
     with _open(path, max_pixels) as img:
         info = dict(img.info)
         n = getattr(img, "n_frames", 1)
@@ -112,15 +144,33 @@ def decode(
         mode = None
         depth = 8
         size = img.size
+        w, h = size
         for i, frame in enumerate(ImageSequence.Iterator(img)):
             progress.check()
             if frame.size != size:
-                break  # e.g. TIFF pages of different sizes: keep the first run of equal pages
+                # e.g. TIFF pages of different sizes: keep the first run of equal pages
+                dropped = n - i
+                kind = "page" if img.format == "TIFF" else "frame"
+                warnings.append(
+                    f"kept the first {i} of {n} {kind}s: {dropped} {kind}"
+                    f"{'s' if dropped != 1 else ''} of a different size dropped "
+                    f"(first is {w}×{h}, {kind} {i + 1} is {frame.size[0]}×{frame.size[1]})"
+                )
+                break
+            # all frames are decoded and held in memory: limit their total size too
+            if max_pixels is not None and (i + 1) * w * h > max_pixels:
+                total = n * w * h / 1_000_000
+                raise ImageTooLarge(
+                    f"the image has {n} frames of {w}×{h} ({total:,.0f} megapixels in all), "
+                    f"more than the limit of {max_pixels / 1_000_000:,.0f}; to allow it: "
+                    f"xfc-cli config set conv.pillow max_megapixels {int(total) + 1} "
+                    "(0 = no limit)"
+                )
             conv, m, d = _to_raster_mode(frame)
             if mode is None:
                 mode, depth = m, d
             elif (m, d) != (mode, depth):
-                conv = conv.convert(mode) if depth == 8 else conv
+                conv = _match(conv, d, mode, depth)
             data = conv.tobytes("raw", "I;16") if depth == 16 else conv.tobytes()
             frames.append(Frame(data, frame.info.get("duration", info.get("duration"))))
             progress.update((i + 1) / n)

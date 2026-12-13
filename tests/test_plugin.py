@@ -144,3 +144,64 @@ def test_limit_from_config() -> None:
     assert conv({}).max_pixels() == plugin.DEFAULT_MAX_MEGAPIXELS * 1_000_000
     assert conv({"max_megapixels": 5}).max_pixels() == 5_000_000
     assert conv({"max_megapixels": 0}).max_pixels() is None
+
+
+# ---- regression tests ---------------------------------------------------------------------
+
+
+def test_total_frame_pixels_limited(tmp_path: Path) -> None:
+    frames = [Image.new("RGB", (100, 100), (i * 40, 0, 0)) for i in range(5)]
+    src = tmp_path / "many.gif"
+    frames[0].save(src, save_all=True, append_images=frames[1:], duration=50)
+    # one frame (0.01 MP) is below the limit, all five (0.05 MP) are not
+    with pytest.raises(plugin.ImageTooLarge, match="5 frames"):
+        plugin.decode(src, Progress(), max_pixels=30_000)
+    assert len(plugin.decode(src, Progress(), max_pixels=50_000).frames) == 5
+    assert len(plugin.decode(src, Progress(), max_pixels=None).frames) == 5
+
+
+def test_tiff_pages_of_other_size_warned(tmp_path: Path) -> None:
+    src = tmp_path / "pages.tif"
+    a, b = Image.new("RGB", (4, 4)), Image.new("RGB", (8, 8))
+    a.save(src, save_all=True, append_images=[a, b, a])
+    warnings: list[str] = []
+    r = plugin.decode(src, Progress(), warnings=warnings)
+    assert len(r.frames) == 2
+    assert any("2 pages of a different size dropped" in w for w in warnings)
+
+
+def test_tiff_pages_of_other_mode_converted(tmp_path: Path) -> None:
+    src = tmp_path / "modes.tif"
+    g16 = Image.new("I;16", (2, 2), 1000)
+    rgb = Image.new("RGB", (2, 2), (255, 255, 255))
+    g16.save(src, save_all=True, append_images=[rgb])
+    r = plugin.decode(src, Progress())
+    assert (r.mode, r.bit_depth, len(r.frames)) == ("L", 16, 2)
+    assert bytes(r.frames[1].data) == (65535).to_bytes(2, "little") * 4
+
+    src2 = tmp_path / "modes2.tif"
+    rgb.save(src2, save_all=True, append_images=[g16, Image.new("L", (2, 2), 7)])
+    r2 = plugin.decode(src2, Progress())
+    assert (r2.mode, r2.bit_depth, len(r2.frames)) == ("RGB", 8, 3)
+    assert bytes(r2.frames[1].data) == bytes([3]) * 12  # 1000 / 256
+    assert bytes(r2.frames[2].data) == bytes([7]) * 12
+
+
+def test_float_tiff_scaled(tmp_path: Path) -> None:
+    img = Image.new("F", (3, 1))
+    img.putpixel((0, 0), 0.0)
+    img.putpixel((1, 0), 0.5)
+    img.putpixel((2, 0), 1.0)
+    src = tmp_path / "f.tif"
+    img.save(src)
+    r = plugin.decode(src, Progress())
+    values = [int.from_bytes(bytes(r.frames[0].data)[i : i + 2], "little") for i in (0, 2, 4)]
+    assert (r.bit_depth, values) == (16, [0, 32768, 65535])
+
+    big = Image.new("F", (2, 1))
+    big.putpixel((0, 0), 300.0)
+    big.putpixel((1, 0), 1e6)
+    src2 = tmp_path / "f2.tif"
+    big.save(src2)
+    data = bytes(plugin.decode(src2, Progress()).frames[0].data)
+    assert [int.from_bytes(data[i : i + 2], "little") for i in (0, 2)] == [300, 65535]
