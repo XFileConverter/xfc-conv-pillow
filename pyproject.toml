@@ -39,8 +39,8 @@ kind = "converter"
 platforms = ["linux", "macos", "windows"]
 
 [tool.xfc.requires]
-"xfc.core" = ">=0.1,<1"
-"fmt.raster" = ">=0.1,<1"
+"xfc.core" = ">=1.0,<2"
+"fmt.raster" = ">=1.0,<2"
 
 [tool.xfc.converter]
 entry = "xfc_conv_pillow.plugin:PillowConverter"
