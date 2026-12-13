@@ -210,13 +210,67 @@ def _to8(img: Image.Image) -> Image.Image:
     return img.convert("I").point(lambda v: v * (1 / 256)).convert("L")
 
 
+def _on_white(img: Image.Image) -> Image.Image:
+    """RGBA/LA → RGB/L, composited onto white (the colour under transparent pixels is often
+    black or garbage)."""
+    rgba = img.convert("RGBA")
+    flat = Image.alpha_composite(Image.new("RGBA", rgba.size, (255, 255, 255, 255)), rgba)
+    return flat.convert("RGB" if img.mode == "RGBA" else "L")
+
+
+GIF_TRANSPARENT = 255  # palette index used for transparent pixels in GIF output
+
+
+def _gif_with_alpha(img: Image.Image) -> Image.Image:
+    """RGBA/LA → palette image with binary transparency: 255 colours for the visible pixels,
+    index 255 where alpha < 128."""
+    rgba = img.convert("RGBA")
+    pal = rgba.convert("RGB").quantize(255)
+    clear = rgba.getchannel("A").point(lambda a: 255 if a < 128 else 0, "1")
+    pal.paste(GIF_TRANSPARENT, mask=clear)
+    pal.info["transparency"] = GIF_TRANSPARENT
+    return pal
+
+
+def _family(mode: str) -> str:
+    """Colour space of a mode, as an ICC profile sees it."""
+    if mode in ("L", "LA", "I;16", "I", "F", "1"):
+        return "gray"
+    return "cmyk" if mode == "CMYK" else "rgb"
+
+
+# EXIF orientation → the transpose that makes the pixels upright (as ImageOps.exif_transpose)
+ORIENTATION = {
+    2: Image.Transpose.FLIP_LEFT_RIGHT,
+    3: Image.Transpose.ROTATE_180,
+    4: Image.Transpose.FLIP_TOP_BOTTOM,
+    5: Image.Transpose.TRANSPOSE,
+    6: Image.Transpose.ROTATE_270,
+    7: Image.Transpose.TRANSVERSE,
+    8: Image.Transpose.ROTATE_90,
+}
+
+
+def _orientation(exif: bytes | None) -> int:
+    if not exif:
+        return 1
+    try:
+        e = Image.Exif()
+        e.load(exif)
+        return int(e.get(0x0112, 1))
+    except Exception:  # unreadable EXIF: leave the pixels as they are
+        return 1
+
+
 def _fit(img: Image.Image, target: str, warnings: list[str]) -> Image.Image:
     """Convert to a mode the target format can store."""
     m = img.mode
     if target == "image/jpeg":
         if m in ("RGBA", "LA"):
-            warnings.append("JPEG has no transparency: alpha channel dropped")
-            return img.convert("RGB" if m == "RGBA" else "L")
+            warnings.append(
+                "JPEG has no transparency: alpha channel dropped, transparent areas made white"
+            )
+            return _on_white(img)
         if m == "I;16":
             warnings.append("JPEG is 8-bit: reduced from 16 bits")
             return _to8(img)
@@ -225,7 +279,7 @@ def _fit(img: Image.Image, target: str, warnings: list[str]) -> Image.Image:
         if m == "I;16":
             img, m = _to8(img), "L"
         if m in ("RGBA", "LA"):
-            return img.convert("RGBA").quantize(256, method=Image.Quantize.FASTOCTREE)
+            return _gif_with_alpha(img)
         return img.convert("RGB").quantize(256)
     if target == "image/webp":
         if m == "I;16":
@@ -237,6 +291,10 @@ def _fit(img: Image.Image, target: str, warnings: list[str]) -> Image.Image:
             else img
         )
     if target == "image/bmp":
+        if m in ("RGBA", "LA"):
+            warnings.append(
+                "BMP transparency is unreliable: most programs ignore the alpha channel"
+            )
         if m == "CMYK":
             return img.convert("RGB")
         if m == "I;16":
@@ -261,10 +319,19 @@ def encode(
         warnings.append(f"{fmt} holds one image: kept the first of {len(frames)} frames")
         frames = frames[:1]
 
+    keeps_exif = target in ("image/jpeg", "image/png", "image/webp", "image/tiff")
+    # The output can't say which way is up: turn the pixels instead
+    turn = None if keeps_exif else ORIENTATION.get(_orientation(r.exif))
+    if turn is not None:
+        warnings.append(f"{fmt} has no EXIF orientation: image rotated/flipped to be upright")
+
     images = []
     for i, f in enumerate(frames):
         progress.check()
-        images.append(_fit(_frame_image(r, f), target, warnings))
+        img = _frame_image(r, f)
+        if turn is not None:
+            img = img.transpose(turn)
+        images.append(_fit(img, target, warnings))
         progress.update((i + 1) / (len(frames) + 1))
 
     params: dict[str, Any] = {}
@@ -274,12 +341,31 @@ def encode(
         params["lossless"] = True
     if target in ("image/png", "image/jpeg", "image/gif") and options.get("optimize"):
         params["optimize"] = True
-    if r.icc_profile and target != "image/gif" and target != "image/bmp":
-        params["icc_profile"] = r.icc_profile
-    if r.exif and target in ("image/jpeg", "image/png", "image/webp", "image/tiff"):
-        params["exif"] = r.exif
-    if r.xmp and target in ("image/webp", "image/jpeg"):
-        params["xmp"] = r.xmp
+    lost: list[str] = []
+    if r.icc_profile:
+        src, out = _family(r.mode), _family(images[0].mode)
+        if target in ("image/gif", "image/bmp"):
+            lost.append("icc_profile")
+        elif src == out:
+            params["icc_profile"] = r.icc_profile
+        else:  # a profile for another colour space would be invalid or give wrong colours
+            warnings.append(f"ICC profile dropped: the image was converted from {src} to {out}")
+    if r.exif:
+        if keeps_exif:
+            params["exif"] = r.exif
+        else:
+            lost.append("exif")
+    if r.xmp:
+        if target in ("image/webp", "image/jpeg"):
+            params["xmp"] = r.xmp
+        elif target == "image/tiff":  # Pillow's TIFF writer takes XMP as tag 700
+            exif = Image.Exif()
+            if r.exif:
+                exif.load(r.exif)
+            exif[700] = r.xmp
+            params["exif"] = exif
+        else:
+            lost.append("xmp")
     if r.dpi and target in ("image/png", "image/jpeg", "image/tiff", "image/bmp"):
         params["dpi"] = r.dpi
     if len(images) > 1:
@@ -290,7 +376,10 @@ def encode(
             params["duration"] = [d or 100 for d in durations]
         if r.loop is not None:
             params["loop"] = r.loop
-    lost = [m for m in ("icc_profile", "exif", "xmp") if getattr(r, m) and m not in params]
+        if target == "image/gif" and "transparency" in images[0].info:
+            params["disposal"] = 2  # clear each frame, so transparent areas stay transparent
+    if target == "image/gif" and "transparency" in images[0].info:
+        params["transparency"] = GIF_TRANSPARENT
     if lost:
         warnings.append(f"{fmt} can't keep: {', '.join(lost)}")
 

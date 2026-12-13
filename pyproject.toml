@@ -103,16 +103,25 @@ cost = 1
 preserves = ["alpha", "animation", "icc", "exif", "xmp", "high-bit-depth"]
 
 # Encoding: xfc/raster → any of these files. Pillow-to-Pillow conversions (png → webp) run both
-# steps in one worker, passing the raster in memory.
+# steps in one worker, passing the raster in memory. `preserves` applies where the target format
+# has the feature: GIF keeps alpha as on/off transparency (alpha < 128 becomes transparent);
+# 16-bit colour is reduced to 8 bits (Pillow limitation), so high-bit-depth isn't claimed.
 [[tool.xfc.conversions]]
 from = ["xfc/raster"]
-to = ["image/png", "image/jpeg", "image/webp", "image/gif", "image/bmp", "image/tiff"]
+to = ["image/png", "image/jpeg", "image/webp", "image/gif", "image/tiff"]
 cost = 1
 preserves = ["alpha", "animation", "icc", "exif", "xmp"]
 [tool.xfc.conversions.options]
 quality = { type = "int", default = 90, min = 1, max = 100, label = "Quality", help = "JPEG and lossy WebP" }
 lossless = { type = "bool", default = false, label = "Lossless", help = "WebP only" }
 optimize = { type = "bool", default = false, label = "Optimize", help = "Smaller PNG, JPEG and GIF files; slower" }
+
+# BMP: Pillow writes the alpha bytes but most readers (Pillow included) ignore them; no ICC/EXIF.
+[[tool.xfc.conversions]]
+from = ["xfc/raster"]
+to = ["image/bmp"]
+cost = 1
+preserves = []
 
 # Persistent settings, stored in <root>/config/conv.pillow.toml (xfc-cli config set conv.pillow …).
 [tool.xfc.config]

@@ -149,6 +149,135 @@ def test_limit_from_config() -> None:
 # ---- regression tests ---------------------------------------------------------------------
 
 
+def _rgba_raster(*frames: Image.Image, **kw: object) -> Raster:
+    w, h = frames[0].size
+    return Raster(w, h, "RGBA", [Frame(f.tobytes(), 100) for f in frames], **kw)  # type: ignore[arg-type]
+
+
+def test_gif_keeps_transparency(tmp_path: Path) -> None:
+    img = Image.new("RGBA", (4, 4), (255, 0, 0, 0))
+    img.putpixel((1, 1), (0, 255, 0, 255))
+    out = tmp_path / "t.gif"
+    plugin.encode(_rgba_raster(img), "image/gif", out, {}, Progress())
+    with Image.open(out) as back:
+        rgba = back.convert("RGBA")
+        assert rgba.getpixel((0, 0))[3] == 0
+        assert rgba.getpixel((1, 1)) == (0, 255, 0, 255)
+
+
+def test_gif_keeps_transparency_la(tmp_path: Path) -> None:
+    r = Raster.single(2, 1, "LA", bytes([200, 0, 50, 255]))
+    out = tmp_path / "la.gif"
+    plugin.encode(r, "image/gif", out, {}, Progress())
+    with Image.open(out) as back:
+        rgba = back.convert("RGBA")
+        assert rgba.getpixel((0, 0))[3] == 0 and rgba.getpixel((1, 0)) == (50, 50, 50, 255)
+
+
+def test_animated_gif_keeps_transparency(tmp_path: Path) -> None:
+    a = Image.new("RGBA", (4, 4), (255, 0, 0, 0))
+    a.putpixel((1, 1), (0, 255, 0, 255))
+    b = Image.new("RGBA", (4, 4), (0, 0, 255, 255))
+    b.putpixel((2, 2), (0, 0, 0, 0))
+    out = tmp_path / "anim.gif"
+    plugin.encode(_rgba_raster(a, b, a, loop=0), "image/gif", out, {}, Progress())
+    back = plugin.decode(out, Progress())
+    assert len(back.frames) == 3 and back.mode == "RGBA"
+    for frame, src in zip(back.frames, (a, b, a), strict=True):
+        got = Image.frombytes("RGBA", (4, 4), bytes(frame.data))
+        for xy in ((0, 0), (1, 1), (2, 2)):
+            want = src.getpixel(xy)
+            assert got.getpixel(xy)[3] == want[3]
+            if want[3]:
+                assert got.getpixel(xy) == want
+
+
+def test_gif_without_alpha_uses_256_colours(tmp_path: Path) -> None:
+    img = Image.effect_noise((64, 64), 80).convert("RGB")
+    out = tmp_path / "n.gif"
+    plugin.encode(Raster.single(64, 64, "RGB", img.tobytes()), "image/gif", out, {}, Progress())
+    with Image.open(out) as back:
+        assert "transparency" not in back.info
+
+
+def _profile(mode: str) -> bytes:
+    from PIL import ImageCms
+
+    space = "sRGB" if mode == "RGB" else "LAB"
+    return ImageCms.ImageCmsProfile(ImageCms.createProfile(space)).tobytes()
+
+
+def test_icc_dropped_when_colour_space_changes(tmp_path: Path) -> None:
+    icc = _profile("RGB")  # stands in for a CMYK profile: only its presence matters here
+    r = Raster(2, 1, "CMYK", [Frame(bytes(8))], icc_profile=icc)
+    for target in ("image/png", "image/webp"):
+        out = tmp_path / f"c.{target.split('/')[1]}"
+        warnings = plugin.encode(r, target, out, {}, Progress())
+        assert any("ICC profile dropped" in w and "cmyk to rgb" in w for w in warnings)
+        with Image.open(out) as back:
+            assert "icc_profile" not in back.info or not back.info["icc_profile"]
+    gray = Raster.single(2, 1, "L", bytes(2), icc_profile=icc)
+    out = tmp_path / "g.webp"
+    warnings = plugin.encode(gray, "image/webp", out, {}, Progress())
+    assert any("gray to rgb" in w for w in warnings)
+
+
+def test_icc_kept_when_colour_space_same(tmp_path: Path) -> None:
+    icc = _profile("RGB")
+    r = Raster.single(2, 1, "RGB", bytes(6), icc_profile=icc)
+    for target in ("image/png", "image/jpeg", "image/webp", "image/tiff"):
+        out = tmp_path / f"k.{target.split('/')[1]}"
+        warnings = plugin.encode(r, target, out, {}, Progress())
+        assert not any("ICC" in w for w in warnings)
+        with Image.open(out) as back:
+            assert back.info.get("icc_profile") == icc
+    cmyk = Raster(2, 1, "CMYK", [Frame(bytes(8))], icc_profile=icc)
+    out = tmp_path / "k.tif"
+    plugin.encode(cmyk, "image/tiff", out, {}, Progress())
+    with Image.open(out) as back:
+        assert back.mode == "CMYK" and back.info.get("icc_profile") == icc
+
+
+def _rotated_jpeg(tmp_path: Path) -> Path:
+    """A 4×2 JPEG (left half black, right half white) tagged 'rotate 90° clockwise'."""
+    img = Image.new("RGB", (4, 2), "black")
+    img.paste((255, 255, 255), (2, 0, 4, 2))
+    exif = Image.Exif()
+    exif[0x0112] = 6
+    src = tmp_path / "rot.jpg"
+    img.save(src, quality=100, exif=exif.tobytes())
+    return src
+
+
+@pytest.mark.parametrize("target", ["image/gif", "image/bmp"])
+def test_exif_orientation_applied_without_exif(target: str, tmp_path: Path) -> None:
+    r = plugin.decode(_rotated_jpeg(tmp_path), Progress())
+    out = tmp_path / f"o.{target.split('/')[1]}"
+    warnings = plugin.encode(r, target, out, {}, Progress())
+    assert any("upright" in w for w in warnings)
+    with Image.open(out) as back:
+        assert back.size == (2, 4)
+        rgb = back.convert("RGB")
+        assert rgb.getpixel((0, 0))[0] < 64 and rgb.getpixel((0, 3))[0] > 192  # top dark
+
+
+def test_exif_orientation_kept_as_tag(tmp_path: Path) -> None:
+    r = plugin.decode(_rotated_jpeg(tmp_path), Progress())
+    out = tmp_path / "o.png"
+    plugin.encode(r, "image/png", out, {}, Progress())
+    with Image.open(out) as back:
+        assert back.size == (4, 2) and back.getexif().get(0x0112) == 6
+
+
+def test_alpha_to_jpeg_on_white(tmp_path: Path) -> None:
+    img = Image.new("RGBA", (8, 8), (0, 0, 0, 0))  # transparent black
+    out = tmp_path / "w.jpg"
+    warnings = plugin.encode(_rgba_raster(img), "image/jpeg", out, {}, Progress())
+    assert any("white" in w for w in warnings)
+    with Image.open(out) as back:
+        assert min(back.getpixel((4, 4))) > 250
+
+
 def test_total_frame_pixels_limited(tmp_path: Path) -> None:
     frames = [Image.new("RGB", (100, 100), (i * 40, 0, 0)) for i in range(5)]
     src = tmp_path / "many.gif"
@@ -205,3 +334,13 @@ def test_float_tiff_scaled(tmp_path: Path) -> None:
     big.save(src2)
     data = bytes(plugin.decode(src2, Progress()).frames[0].data)
     assert [int.from_bytes(data[i : i + 2], "little") for i in (0, 2)] == [300, 65535]
+
+
+def test_tiff_keeps_xmp(tmp_path: Path) -> None:
+    xmp = b'<x:xmpmeta xmlns:x="adobe:ns:meta/"></x:xmpmeta>'
+    r = Raster.single(2, 1, "RGB", bytes(6), xmp=xmp)
+    out = tmp_path / "x.tif"
+    warnings = plugin.encode(r, "image/tiff", out, {}, Progress())
+    assert not any("can't keep" in w for w in warnings)
+    with Image.open(out) as back:
+        assert back.info.get("xmp") == xmp
