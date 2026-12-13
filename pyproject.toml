@@ -1,6 +1,6 @@
 [project]
 name = "xfc-conv-pillow"
-version = "0.2.0"
+version = "1.0.0"
 description = "Raster image conversions with Pillow: PNG, JPEG, WebP, GIF, BMP, TIFF"
 readme = "README.md"
 license = "MIT"
